@@ -16,16 +16,18 @@ Automatically fetches precise, word-by-word synced lyrics from multiple sources 
 
 **Multi-Source Fetching Engine:**
 Queries multiple APIs sequentially to guarantee the highest quality match:
-1. **[LyricsPlus](https://github.com/ibratabian17/lyricsplus)**
-2. **Musixmatch**
-3. **[LRCLIB](https://lrclib.net/)**
-4. **[lrcmux](https://lrcmux.dev/)**
+1. **[lrc.red](https://lrc.red/)**
+2. **[LRCLIB](https://lrclib.net/)**
+3. **[Musixmatch](https://www.musixmatch.com/)**
+4. **[Unison](https://unison.betterlyrics.org/)** (community-synced lyrics by [Better Lyrics](https://betterlyrics.org/))
+5. **[LyricsPlus](https://github.com/ibratabian17/lyricsplus)**
+6. **[lrcmux](https://lrcmux.dev/)**
 
 - **Smart Featuring & Collaboration Artist Cleaning**
   Automatically strips featured artist metadata (`feat.`, `ft.`, `&`, `vs.`) for fallback queries to primary artists, guaranteeing maximum match accuracy for collaborative tracks.
 
 - **Interactive Manual Search & Real-Time Karaoke Player Preview**
-  Override track metadata manually, query all 4 databases, inspect duration match tags, and preview synced karaoke line/word highlighting with an interactive audio player.
+  Override track metadata manually, query all connected databases, inspect duration match tags, and preview synced karaoke line/word highlighting with an interactive audio player.
 
 - **Smart Upgrade & Overwrite Protection**
   Protect existing lyrics with flexible handling modes: **Upgrade to Enhanced** (only upgrades flat line-synced lyrics if word-by-word karaoke is found), **Skip All**, or **Always Overwrite**.
@@ -34,7 +36,7 @@ Queries multiple APIs sequentially to guarantee the highest quality match:
   Filter queue items instantly by status (*All, Success, Instrumental, No Karaoke, Skipped*) with fixed column widths, `Ctrl+F` / `Cmd+F` search bar focus, and `Escape` quick modal closing.
 
 - **Settings Backup & Restore**
-  Export and import your complete settings configuration (`wordbyword-settings.json`) including provider order, Musixmatch token, theme, and language.
+  Export and import your complete settings configuration (`wordbyword-settings.json`) including Musixmatch token, theme, and language.
 
 ## How to Run
 
@@ -50,3 +52,14 @@ Because it utilizes the **File System Access API** to write `.lrc` files directl
 
 ## Contributing
 Pull requests, bug reports, and feature ideas are welcome! Feel free to open an issue or submit a PR on GitHub.
+
+## Lyrics Sources & Attribution
+
+WordByWord is only a client for third-party lyric databases. All lyrics belong to their respective authors and providers:
+
+- [LyricsPlus](https://github.com/ibratabian17/lyricsplus)
+- [Musixmatch](https://www.musixmatch.com/)
+- [LRCLIB](https://lrclib.net/)
+- [lrcmux](https://lrcmux.dev/)
+- [Unison](https://unison.betterlyrics.org/) — lyrics from Unison are credited to the provider and to the community member who submitted them, both in the app and at the end of the saved `.lrc` file.
+- [lrc.red](https://lrc.red/) — lyrics from lrc.red are credited with a link back to the song page, both in the app and at the end of the saved `.lrc` file.

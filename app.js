@@ -6,6 +6,10 @@
     let isRunning = false;
     let isPaused = false;
     window.queue = queue;
+    window.manualSearchCache = window.manualSearchCache || {};
+    window.tempManualSearchResults = window.tempManualSearchResults || {};
+    window.tempManualSearchCredits = window.tempManualSearchCredits || {};
+    window.tempManualSearchSources = window.tempManualSearchSources || {};
 
     window.currentLang = (function() {
         const saved = localStorage.getItem('lang');
@@ -262,9 +266,6 @@
             document.getElementById('setting-mxm-token').value = localStorage.getItem('mxm_user_token') || '';
         }
         document.querySelector('.modal-card').classList.remove('about-active');
-        if (typeof window.renderProviderPriorityList === 'function') {
-            window.renderProviderPriorityList();
-        }
         document.getElementById('settings-modal').classList.add('active');
     };
 
@@ -305,7 +306,6 @@
             theme: localStorage.getItem('theme') || 'system',
             lang: localStorage.getItem('lang') || 'ru',
             mxm_user_token: localStorage.getItem('mxm_user_token') || '',
-            provider_priority: window.getProviderPriority(),
             preview_volume: localStorage.getItem('preview_volume') || '1'
         };
         const jsonStr = JSON.stringify(settingsData, null, 2);
@@ -328,7 +328,6 @@
                 if (data.theme) localStorage.setItem('theme', data.theme);
                 if (data.lang) localStorage.setItem('lang', data.lang);
                 if (data.mxm_user_token !== undefined) localStorage.setItem('mxm_user_token', data.mxm_user_token);
-                if (Array.isArray(data.provider_priority)) window.saveProviderPriority(data.provider_priority);
                 if (data.preview_volume !== undefined) localStorage.setItem('preview_volume', data.preview_volume);
 
                 if (data.lang) window.currentLang = data.lang;
@@ -688,6 +687,140 @@
         });
     }
 
+    function hasWordTimings(lrcText) {
+        return /<\d{1,2}:\d{2}(?:\.\d{1,3})?>/.test(lrcText || '');
+    }
+
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function sanitizeAlbumName(value) {
+        if (value == null) return '';
+        const parts = String(value)
+            .split(/[\u0000-\u001f]+/)
+            .map(part => part.trim())
+            .filter(Boolean);
+        if (parts.length === 0) return '';
+        return [...new Set(parts)].join(' / ');
+    }
+
+    function parseTtmlTimestamp(value) {
+        if (value === null || value === undefined) return null;
+        const raw = String(value).trim();
+        if (!raw) return null;
+        if (raw.includes(':')) {
+            let total = 0;
+            for (const part of raw.split(':')) {
+                const n = parseFloat(part.replace(',', '.'));
+                if (isNaN(n)) return null;
+                total = total * 60 + n;
+            }
+            return total;
+        }
+        const n = parseFloat(raw.replace(',', '.'));
+        return isNaN(n) ? null : n;
+    }
+
+    function convertTtmlToEnhancedLRC(ttml) {
+        if (!ttml || typeof ttml !== 'string') return "";
+        let doc;
+        try {
+            doc = new DOMParser().parseFromString(ttml, 'application/xml');
+        } catch (e) {
+            return "";
+        }
+        if (!doc || doc.getElementsByTagName('parsererror').length > 0) return "";
+
+        const paragraphs = Array.from(doc.getElementsByTagName('p'));
+        const lines = [];
+
+        paragraphs.forEach(p => {
+            const pBegin = parseTtmlTimestamp(p.getAttribute('begin'));
+            const pEnd = parseTtmlTimestamp(p.getAttribute('end'));
+            const spans = Array.from(p.children).filter(el => (el.localName || el.nodeName) === 'span');
+
+            if (spans.length === 0) {
+                const text = (p.textContent || '').replace(/\s+/g, ' ').trim();
+                if (pBegin === null || !text) return;
+                lines.push({ begin: pBegin, end: pEnd, text, words: [] });
+                return;
+            }
+
+            const words = [];
+            Array.from(p.childNodes).forEach(node => {
+                if (node.nodeType === 3) {
+                    const nodeText = node.nodeValue || '';
+                    if (/\s/.test(nodeText) && words.length > 0) {
+                        if (!/\s$/.test(words[words.length - 1].text)) {
+                            words[words.length - 1].text += ' ';
+                        }
+                    } else if (/\S/.test(nodeText) && words.length > 0) {
+                        words[words.length - 1].text += nodeText.replace(/\s+/g, ' ');
+                    }
+                    return;
+                }
+                if (node.nodeType !== 1 || (node.localName || node.nodeName) !== 'span') return;
+
+                const text = node.textContent || '';
+                if (!text.trim()) return;
+
+                let begin = parseTtmlTimestamp(node.getAttribute('begin'));
+                if (begin === null) begin = words.length > 0 ? words[words.length - 1].begin : pBegin;
+                const end = parseTtmlTimestamp(node.getAttribute('end'));
+                words.push({ begin, end, text });
+            });
+
+            const validWords = words.filter(w => w.begin !== null && w.begin !== undefined && w.text.trim().length > 0);
+            if (validWords.length === 0) return;
+
+            const lineBegin = pBegin !== null && pBegin !== undefined ? pBegin : validWords[0].begin;
+            const lastWord = validWords[validWords.length - 1];
+            const lineEnd = pEnd !== null && pEnd !== undefined
+                ? pEnd
+                : (lastWord.end !== null && lastWord.end !== undefined ? lastWord.end : lastWord.begin + 0.5);
+
+            lines.push({
+                begin: lineBegin,
+                end: lineEnd,
+                text: validWords.map(w => w.text).join('').replace(/\s+/g, ' ').trim(),
+                words: validWords
+            });
+        });
+
+        lines.sort((a, b) => a.begin - b.begin);
+
+        let result = "";
+        lines.forEach(line => {
+            let lineStr = `[${formatTimeLRC(line.begin)}]`;
+            if (line.words.length > 0) {
+                line.words.forEach(w => {
+                    lineStr += `<${formatTimeLRC(w.begin)}>${w.text}`;
+                });
+                if (line.end !== null && line.end !== undefined) {
+                    lineStr += `<${formatTimeLRC(line.end)}>`;
+                }
+            } else {
+                lineStr += line.text;
+            }
+            result += lineStr + "\n";
+        });
+
+        return result.trim();
+    }
+
+    function appendLyricsCredit(lrcText, credit) {
+        if (!lrcText || !credit || !credit.text) return lrcText;
+        const lastTime = getLrcDuration(lrcText);
+        const creditTime = formatTimeLRC(lastTime > 0 ? lastTime + 2 : 0);
+        return `${lrcText.replace(/\s+$/, '')}\n[${creditTime}]${credit.text}\n`;
+    }
+
     function cleanArtistName(artist) {
         if (!artist) return "";
         return artist
@@ -785,6 +918,192 @@
         return null;
     }
 
+    const UNISON_BASE = 'https://unison.betterlyrics.org';
+    const LRCRED_BASE = 'https://lrc.red';
+    const LRCRED_CLIENT_ID = 'WordByWord/1.2 (https://mb-soft.ru/WordByWord/; kirill@mb-soft.ru)';
+
+    function normalizeMatchText(value) {
+        return String(value || '')
+            .toLowerCase()
+            .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+            .replace(/[^a-z0-9]+/g, ' ')
+            .trim();
+    }
+
+    function buildUnisonCredit(data) {
+        const songUrl = `${UNISON_BASE}/song/${encodeURIComponent(data.videoId || '')}`;
+        const submitter = data.submitter || {};
+        const submitterName = submitter.displayName ? String(submitter.displayName) : '';
+        const submitterUrl = submitter.keyId ? `${UNISON_BASE}/curator/${encodeURIComponent(submitter.keyId)}` : '';
+
+        let text = `Lyrics from Unison — ${songUrl}`;
+        if (submitterName) {
+            text += ` · submitted by ${submitterName}`;
+            if (submitterUrl) text += ` — ${submitterUrl}`;
+        }
+
+        const submittedLabel = (window.i18n[window.currentLang] || window.i18n.en).submittedBy || 'submitted by';
+        const submitterHtml = submitterName
+            ? `${escapeHtml(submittedLabel)} ${submitterUrl
+                ? `<a href="${escapeHtml(submitterUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(submitterName)}</a>`
+                : escapeHtml(submitterName)}`
+            : '';
+
+        return {
+            text,
+            url: songUrl,
+            html: submitterHtml
+        };
+    }
+
+    async function fetchFromUnison(artist, title, album = '', durationSec = 0) {
+        const artistsToTry = [artist];
+        const cleaned = cleanArtistName(artist);
+        if (cleaned && cleaned.toLowerCase() !== artist.toLowerCase()) {
+            artistsToTry.push(cleaned);
+        }
+
+        for (const art of artistsToTry) {
+            const duration = durationSec > 0 ? Math.round(durationSec) : 0;
+            const attempts = [];
+            if (album && duration) attempts.push({ album, duration });
+            if (duration) attempts.push({ duration });
+            if (album) attempts.push({ album });
+            attempts.push({});
+
+            const seen = new Set();
+            for (const extra of attempts) {
+                const params = new URLSearchParams({ song: title, artist: art });
+                if (extra.album) params.set('album', extra.album);
+                if (extra.duration) params.set('duration', String(extra.duration));
+
+                const attemptKey = params.toString();
+                if (seen.has(attemptKey)) continue;
+                seen.add(attemptKey);
+
+                try {
+                    const res = await fetch(`${UNISON_BASE}/lyrics?${attemptKey}`);
+                    if (!res.ok) continue;
+                    const body = await res.json();
+                    if (!body || !body.success || !body.data) continue;
+
+                    const data = body.data;
+                    let lrcText = '';
+                    if (data.format === 'ttml') {
+                        lrcText = convertTtmlToEnhancedLRC(data.lyrics);
+                    } else if (data.format === 'lrc') {
+                        lrcText = String(data.lyrics || '').trim();
+                    }
+                    if (!lrcText || !/\[\d{1,2}:\d{2}/.test(lrcText)) continue;
+
+                    return {
+                        source: 'Unison',
+                        id: data.videoId || data.id || '',
+                        artist: data.artist || artist,
+                        title: data.song || title,
+                        album: data.album || album,
+                        duration: 0,
+                        lrcText,
+                        isWord: hasWordTimings(lrcText),
+                        credit: buildUnisonCredit(data)
+                    };
+                } catch (e) {
+                    console.warn("Unison fetch error:", e);
+                }
+            }
+        }
+        return null;
+    }
+
+    function buildLrcRedCredit(meta, fallbackIsrc) {
+        const isrc = meta.isrc || fallbackIsrc || '';
+        const pageUrl = meta.page || (isrc ? `${LRCRED_BASE}/s/${encodeURIComponent(isrc)}` : LRCRED_BASE);
+        return {
+            text: `Lyrics from lrc.red — ${pageUrl}`,
+            url: pageUrl,
+            html: `Lyrics from <a href="${escapeHtml(pageUrl)}" target="_blank" rel="noopener noreferrer">lrc.red</a>`
+        };
+    }
+
+    async function fetchFromLrcRed(artist, title, album = '', durationSec = 0) {
+        const headers = { 'X-Client-ID': LRCRED_CLIENT_ID };
+        const artistsToTry = [artist];
+        const cleaned = cleanArtistName(artist);
+        if (cleaned && cleaned.toLowerCase() !== artist.toLowerCase()) {
+            artistsToTry.push(cleaned);
+        }
+
+        for (const art of artistsToTry) {
+            try {
+                const query = `${art} ${title}`.trim();
+                const res = await fetch(`${LRCRED_BASE}/search.json?q=${encodeURIComponent(query)}`, { headers });
+                if (!res.ok) continue;
+                const data = await res.json();
+                const hits = Array.isArray(data.hits) ? data.hits : [];
+
+                const candidates = hits
+                    .filter(hit => hit && hit.isrc)
+                    .map((hit, index) => {
+                        const hitDuration = parseFloat(hit.duration) || 0;
+                        const durationDiff = durationSec > 0 && hitDuration > 0
+                            ? Math.abs(hitDuration - durationSec)
+                            : 9999;
+                        const titleMatch = normalizeMatchText(hit.title) === normalizeMatchText(title) ? 0 : 1;
+                        return { hit, index, durationDiff, titleMatch };
+                    })
+                    .sort((a, b) => {
+                        if (a.durationDiff !== b.durationDiff) return a.durationDiff - b.durationDiff;
+                        if (a.titleMatch !== b.titleMatch) return a.titleMatch - b.titleMatch;
+                        return a.index - b.index;
+                    })
+                    .slice(0, 3);
+
+                for (const candidate of candidates) {
+                    const hit = candidate.hit;
+                    try {
+                        const metaRes = await fetch(`${LRCRED_BASE}/s/${encodeURIComponent(hit.isrc)}.json`, { headers });
+                        if (!metaRes.ok) continue;
+                        const meta = await metaRes.json();
+
+                        const metaDuration = parseFloat(meta.duration || hit.duration) || 0;
+                        if (durationSec > 0 && metaDuration > 0 && Math.abs(metaDuration - durationSec) > 15) continue;
+
+                        const files = meta.files || {};
+                        const fileUrl = (meta.sync === 'word' && files.ttml)
+                            ? files.ttml
+                            : (files.ttml || files.lrc);
+                        if (!fileUrl) continue;
+
+                        const lyricsRes = await fetch(fileUrl, { headers });
+                        if (!lyricsRes.ok) continue;
+                        const raw = await lyricsRes.text();
+                        const lrcText = /^\s*</.test(raw)
+                            ? convertTtmlToEnhancedLRC(raw)
+                            : String(raw || '').trim();
+                        if (!lrcText || !/\[\d{1,2}:\d{2}/.test(lrcText)) continue;
+
+                        return {
+                            source: 'lrc.red',
+                            id: meta.isrc || hit.isrc || '',
+                            artist: meta.artist || hit.artist || artist,
+                            title: meta.title || hit.title || title,
+                            album: meta.album || hit.album || album,
+                            duration: metaDuration,
+                            lrcText,
+                            isWord: hasWordTimings(lrcText),
+                            credit: buildLrcRedCredit(meta, hit.isrc)
+                        };
+                    } catch (e) {
+                        console.warn("lrc.red candidate error:", e);
+                    }
+                }
+            } catch (e) {
+                console.warn("lrc.red search error:", e);
+            }
+        }
+        return null;
+    }
+
     window.downloadLyrics = async function() {
         const artist = document.getElementById('artist').value.trim();
         const title = document.getElementById('title').value.trim();
@@ -869,20 +1188,6 @@
         return ['mp3', 'm4a', 'flac', 'ogg', 'wav', 'aac', 'opus', 'mka', 'wma'].includes(ext);
     }
 
-    async function checkLrcState(dirHandle, audioFileName) {
-        if (!dirHandle) return 'missing';
-        const lrcName = audioFileName.substring(0, audioFileName.lastIndexOf('.')) + '.lrc';
-        try {
-            const fileHandle = await dirHandle.getFileHandle(lrcName);
-            const file = await fileHandle.getFile();
-            const text = await file.text();
-            const hasWordTimings = /<\d{1,2}:\d{2}\.\d{2,3}>/.test(text);
-            return hasWordTimings ? 'enhanced' : 'flat';
-        } catch (e) {
-            return 'missing';
-        }
-    }
-
     function fallbackFromPath(fileItem, rootName) {
         const parsedName = parseFileName(fileItem.name);
         let title = parsedName.title;
@@ -904,107 +1209,7 @@
     }
 
     window.getProviderPriority = function() {
-        const defaultPriority = ['apple', 'lrclib', 'musixmatch', 'lrcmux'];
-        try {
-            const saved = localStorage.getItem('provider_priority');
-            if (saved) {
-                const parsed = JSON.parse(saved);
-                if (Array.isArray(parsed) && parsed.length === 4) return parsed;
-            }
-        } catch (e) {}
-        return defaultPriority;
-    };
-
-    window.saveProviderPriority = function(priorityList) {
-        localStorage.setItem('provider_priority', JSON.stringify(priorityList));
-        if (typeof window.renderProviderPriorityList === 'function') window.renderProviderPriorityList();
-    };
-
-    const providerNames = {
-        lrclib: "LRCLIB",
-        apple: "LyricsPlus (Apple / QQ / Spotify)",
-        musixmatch: "Musixmatch",
-        lrcmux: "lrcmux (KuGou / NetEase / YT Music)"
-    };
-
-    let draggedPriorityIndex = null;
-
-    window.renderProviderPriorityList = function() {
-        const container = document.getElementById('provider-priority-list');
-        if (!container) return;
-        const currentList = window.getProviderPriority();
-        container.innerHTML = '';
-
-        currentList.forEach((id, index) => {
-            const itemDiv = document.createElement('div');
-            itemDiv.className = 'provider-priority-item';
-            itemDiv.setAttribute('draggable', 'true');
-            itemDiv.setAttribute('data-index', index);
-            itemDiv.innerHTML = `
-                <div style="display: flex; align-items: center; gap: 8px;">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="var(--text-secondary)" style="cursor: grab; flex-shrink: 0;">
-                        <path d="M4 9h16v2H4zm0 4h16v2H4z"/>
-                    </svg>
-                    <span>${index + 1}. ${providerNames[id] || id}</span>
-                </div>
-                <div style="display: flex; gap: 2px;">
-                    <button class="btn-move" onclick="moveProviderUp(${index})" ${index === 0 ? 'disabled' : ''} title="${window.i18n[window.currentLang].moveUp || 'Up'}">▲</button>
-                    <button class="btn-move" onclick="moveProviderDown(${index})" ${index === currentList.length - 1 ? 'disabled' : ''} title="${window.i18n[window.currentLang].moveDown || 'Down'}">▼</button>
-                </div>
-            `;
-
-            itemDiv.addEventListener('dragstart', (e) => {
-                draggedPriorityIndex = index;
-                itemDiv.classList.add('dragging');
-                e.dataTransfer.effectAllowed = 'move';
-            });
-
-            itemDiv.addEventListener('dragover', (e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = 'move';
-                itemDiv.classList.add('drag-over');
-            });
-
-            itemDiv.addEventListener('dragleave', () => {
-                itemDiv.classList.remove('drag-over');
-            });
-
-            itemDiv.addEventListener('drop', (e) => {
-                e.preventDefault();
-                itemDiv.classList.remove('drag-over');
-                if (draggedPriorityIndex !== null && draggedPriorityIndex !== index) {
-                    const list = window.getProviderPriority();
-                    const [movedItem] = list.splice(draggedPriorityIndex, 1);
-                    list.splice(index, 0, movedItem);
-                    window.saveProviderPriority(list);
-                }
-            });
-
-            itemDiv.addEventListener('dragend', () => {
-                itemDiv.classList.remove('dragging');
-                draggedPriorityIndex = null;
-            });
-
-            container.appendChild(itemDiv);
-        });
-    };
-
-    window.moveProviderUp = function(index) {
-        if (index <= 0) return;
-        const list = window.getProviderPriority();
-        const temp = list[index];
-        list[index] = list[index - 1];
-        list[index - 1] = temp;
-        window.saveProviderPriority(list);
-    };
-
-    window.moveProviderDown = function(index) {
-        const list = window.getProviderPriority();
-        if (index >= list.length - 1) return;
-        const temp = list[index];
-        list[index] = list[index + 1];
-        list[index + 1] = temp;
-        window.saveProviderPriority(list);
+        return ['lred', 'lrclib', 'musixmatch', 'unison', 'apple', 'lrcmux'];
     };
 
     async function parseOpusTags(file) {
@@ -1576,8 +1781,10 @@
             
             let wordLrcStr = "";
             let wordSource = "";
+            let wordCredit = null;
             let lineLrcStr = "";
             let lineSource = "";
+            let lineCredit = null;
             let isInstrumental = false;
             let instrumentalSource = "";
 
@@ -1585,7 +1792,9 @@
                 'apple': 'LyricsPlus (Apple Music)',
                 'lrclib': 'LRCLIB',
                 'musixmatch': 'Musixmatch',
-                'lrcmux': 'lrcmux'
+                'lrcmux': 'lrcmux',
+                'unison': 'Unison',
+                'lred': 'lrc.red'
             };
 
             for (const providerId of priority) {
@@ -1636,7 +1845,7 @@
                                     const diff = (durationSec > 0 && lrcDur > 0) ? Math.abs(lrcDur - durationSec) : 0;
                                     if (diff <= 5) {
                                         lineLrcStr = lrItem.syncedLyrics;
-                                        lineSource = `LRCLIB — ${lrItem.trackName || item.title}`;
+                                        lineSource = 'LRCLIB';
                                     }
                                 }
                             }
@@ -1711,6 +1920,37 @@
                             writeLog(`[Search] Word lyrics not found in ${pLabel}.`, 'debug');
                         }
                     } catch (e) {}
+                } else if (providerId === 'unison' || providerId === 'lred') {
+                    writeLog(`[Search] Querying ${pLabel}...`, 'debug');
+                    try {
+                        const res = providerId === 'unison'
+                            ? await fetchFromUnison(item.artist, item.title, item.album, durationSec)
+                            : await fetchFromLrcRed(item.artist, item.title, item.album, durationSec);
+
+                        if (res && res.lrcText) {
+                            const isWord = res.isWord;
+                            const lrcDur = getLrcDuration(res.lrcText);
+                            const diff = (durationSec > 0 && lrcDur > 0) ? Math.abs(lrcDur - durationSec) : 0;
+                            const maxAllowedDiff = isWord ? 12 : 5;
+
+                            if (diff <= maxAllowedDiff) {
+                                if (isWord) {
+                                    wordLrcStr = res.lrcText;
+                                    wordSource = res.source;
+                                    wordCredit = res.credit;
+                                } else if (!lineLrcStr) {
+                                    lineLrcStr = res.lrcText;
+                                    lineSource = res.source;
+                                    lineCredit = res.credit;
+                                }
+                            } else {
+                                const diffStr = Math.round(lrcDur - durationSec) > 0 ? `+${Math.round(lrcDur - durationSec)}s` : `${Math.round(lrcDur - durationSec)}s`;
+                                writeLog(`[Duration] Skipped ${pLabel}: lyrics length differs (${diffStr}).`, 'warning');
+                            }
+                        } else {
+                            writeLog(`[Search] Word lyrics not found in ${pLabel}.`, 'debug');
+                        }
+                    } catch (e) {}
                 }
             }
 
@@ -1724,7 +1964,7 @@
 
             if (wordLrcStr) {
                 writeLog(window.i18n[window.currentLang].logSyllablesFound.replace('{source}', wordSource), 'debug');
-                await writeLrcFile(item.parentHandle, item.name, wordLrcStr);
+                await writeLrcFile(item.parentHandle, item.name, appendLyricsCredit(wordLrcStr, wordCredit));
                 
                 item.status = 'success';
                 item.lyricsSource = wordSource;
@@ -1737,7 +1977,7 @@
                 item.message = window.i18n[window.currentLang].logTrackNoSyllablesKept.replace('{artist}', item.artist).replace('{title}', item.title);
                 writeLog(item.message, 'info');
             } else if (lineLrcStr) {
-                await writeLrcFile(item.parentHandle, item.name, lineLrcStr);
+                await writeLrcFile(item.parentHandle, item.name, appendLyricsCredit(lineLrcStr, lineCredit));
                 item.status = 'no_lyrics';
                 item.lyricsSource = lineSource;
                 item.message = `Saved line-synced lyrics from ${lineSource}`;
@@ -1823,7 +2063,9 @@
 
         if (window.manualSearchCache[trackKey]) {
             const cached = window.manualSearchCache[trackKey];
-            window.tempManualSearchResults = cached.tempResults;
+            window.tempManualSearchResults = cached.tempResults || {};
+            window.tempManualSearchCredits = cached.tempCredits || {};
+            window.tempManualSearchSources = cached.tempSources || {};
             if (card) card.classList.add('expanded');
             if (listEl) {
                 listEl.innerHTML = cached.html;
@@ -1981,14 +2223,15 @@
         }
 
         let linesHtml = lines.map((line, idx) => {
-            let lineContentHtml = line.text;
+            let lineContentHtml = escapeHtml(line.text);
             if (line.words && line.words.length > 0) {
                 lineContentHtml = line.words.map((w, wIdx) => {
                     const nextW = line.words[wIdx + 1];
                     const wEnd = nextW ? nextW.start : line.time + 5;
                     const hasSpace = /\s$/.test(w.text);
                     const formattedText = hasSpace ? w.text : (w.text + ' ');
-                    return `<span class="karaoke-word" data-wstart="${w.start}" data-wend="${wEnd}">${formattedText}</span>`;
+                    const safeText = escapeHtml(formattedText);
+                    return `<span class="karaoke-word" data-text="${safeText}" data-wstart="${w.start}" data-wend="${wEnd}">${safeText}</span>`;
                 }).join('');
             }
             return `<div class="karaoke-line" data-line-index="${idx}" data-time="${line.time}">${lineContentHtml}</div>`;
@@ -2024,7 +2267,9 @@
             });
         }
         if (audioEl && kBox) {
-            audioEl.addEventListener('timeupdate', () => {
+            let rafId = null;
+
+            const renderFrame = () => {
                 const curTime = audioEl.currentTime;
                 let activeIdx = -1;
 
@@ -2038,6 +2283,8 @@
                 }
 
                 kBox.querySelectorAll('.karaoke-line').forEach((lineEl, idx) => {
+                    const lineWords = lineEl.querySelectorAll('.karaoke-word');
+
                     if (idx === activeIdx) {
                         if (!lineEl.classList.contains('active')) {
                             lineEl.classList.add('active');
@@ -2047,10 +2294,10 @@
                             kBox.scrollTop += offset;
                         }
 
-                        lineEl.querySelectorAll('.karaoke-word').forEach(wordSpan => {
+                        lineWords.forEach(wordSpan => {
                             const wStart = parseFloat(wordSpan.getAttribute('data-wstart'));
                             const wEnd = parseFloat(wordSpan.getAttribute('data-wend'));
-                            
+
                             if (curTime >= wEnd) {
                                 wordSpan.classList.add('word-sung');
                                 wordSpan.classList.remove('active-word');
@@ -2068,13 +2315,40 @@
                         });
                     } else {
                         lineEl.classList.remove('active');
-                        lineEl.querySelectorAll('.karaoke-word').forEach(wordSpan => {
+                        lineWords.forEach(wordSpan => {
                             wordSpan.classList.remove('word-sung', 'active-word');
-                            wordSpan.style.setProperty('--word-progress', '0%');
+                            wordSpan.style.setProperty('--word-progress', idx < activeIdx ? '100%' : '0%');
                         });
                     }
                 });
+            };
+
+            const tick = () => {
+                renderFrame();
+                rafId = requestAnimationFrame(tick);
+            };
+
+            const startLoop = () => {
+                if (rafId === null) rafId = requestAnimationFrame(tick);
+            };
+
+            const stopLoop = () => {
+                if (rafId !== null) {
+                    cancelAnimationFrame(rafId);
+                    rafId = null;
+                }
+                renderFrame();
+            };
+
+            audioEl.addEventListener('play', startLoop);
+            audioEl.addEventListener('pause', stopLoop);
+            audioEl.addEventListener('ended', stopLoop);
+            audioEl.addEventListener('seeked', renderFrame);
+            audioEl.addEventListener('timeupdate', () => {
+                if (audioEl.paused) renderFrame();
             });
+
+            renderFrame();
         }
     }
 
@@ -2104,6 +2378,8 @@
         `;
         
         window.tempManualSearchResults = {};
+        window.tempManualSearchCredits = {};
+        window.tempManualSearchSources = {};
         const results = [];
         const instrumentalSources = [];
 
@@ -2140,12 +2416,12 @@
                             }
                             if (lrItem.syncedLyrics) {
                                 const sourceKey = `LRCLIB_${idx}`;
-                                const sourceLabel = `LRCLIB — ${lrItem.trackName || title}`;
+                                const sourceLabel = 'LRCLIB';
                                 window.tempManualSearchResults[sourceKey] = lrItem.syncedLyrics;
                                 results.push({
                                     artist: lrItem.artistName || artist,
                                     title: lrItem.trackName || title,
-                                    album: lrItem.albumName || album,
+                                    album: sanitizeAlbumName(lrItem.albumName) || album,
                                     source: sourceLabel,
                                     sourceKey: sourceKey,
                                     isWord: false,
@@ -2205,6 +2481,32 @@
                         }
                     }
                 } catch (e) {}
+            } else if (providerId === 'unison' || providerId === 'lred') {
+                try {
+                    const providerRes = providerId === 'unison'
+                        ? await fetchFromUnison(artist, title, album, localTrackDuration)
+                        : await fetchFromLrcRed(artist, title, album, localTrackDuration);
+
+                    if (providerRes && providerRes.lrcText) {
+                        const sourceKey = `${providerId}_${providerRes.id || 'result'}`;
+                        window.tempManualSearchResults[sourceKey] = providerRes.lrcText;
+                        window.tempManualSearchCredits[sourceKey] = providerRes.credit;
+                        window.tempManualSearchSources[sourceKey] = providerRes.source;
+                        results.push({
+                            artist: providerRes.artist,
+                            title: providerRes.title,
+                            album: providerRes.album,
+                            source: providerRes.source,
+                            sourceKey,
+                            isWord: providerRes.isWord,
+                            isInstrumental: false,
+                            lyricsText: providerRes.lrcText,
+                            providedDuration: providerRes.duration || 0,
+                            sourceUrl: providerRes.credit?.url || '',
+                            creditHtml: providerId === 'unison' ? (providerRes.credit?.html || '') : ''
+                        });
+                    }
+                } catch (e) {}
             }
         }
 
@@ -2231,7 +2533,7 @@
                         <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14zM7 9h5v1H7zm0-2h5v1H7z"/>
                     </svg>
                     <div style="font-weight: 700; font-size: 15px; color: var(--text-primary);">${window.i18n[window.currentLang].noResultsFound}</div>
-                    <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5; max-width: 440px;">${window.currentLang === 'ru' ? 'Ничего не найдено ни в одной из подключенных баз (LyricsPlus, LRCLIB, Musixmatch, lrcmux).' : 'Lyrics not found in any connected databases (LyricsPlus, LRCLIB, Musixmatch, lrcmux).'}</div>
+                    <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5; max-width: 440px;">${window.currentLang === 'ru' ? 'Ничего не найдено ни в одной из подключённых баз.' : 'Lyrics not found in any connected databases.'}</div>
                 </div>
             `;
             return;
@@ -2240,29 +2542,31 @@
         function getProviderRank(item) {
             const src = (item.source || '').toLowerCase();
             const key = (item.sourceKey || '').toLowerCase();
-            if (src.includes('lyricsplus') || src.includes('apple') || key.includes('apple')) return 1;
+            if (src.includes('lrc.red') || src.includes('lred') || key.includes('lred')) return 1;
             if (src.includes('lrclib') || key.includes('lrclib')) return 2;
             if (src.includes('musixmatch') || key.includes('musixmatch')) return 3;
-            if (src.includes('lrcmux') || key.includes('lrcmux')) return 4;
+            if (src.includes('unison') || key.includes('unison')) return 4;
+            if (src.includes('lyricsplus') || src.includes('apple') || key.includes('apple')) return 5;
+            if (src.includes('lrcmux') || key.includes('lrcmux')) return 6;
             return 99;
         }
 
         results.sort((a, b) => {
-            const durA = a.providedDuration || getLrcDuration(a.lyricsText);
-            const durB = b.providedDuration || getLrcDuration(b.lyricsText);
-            const diffA = localTrackDuration > 0 && durA > 0 ? Math.abs(durA - localTrackDuration) : 999;
-            const diffB = localTrackDuration > 0 && durB > 0 ? Math.abs(durB - localTrackDuration) : 999;
-            
-            const matchA = diffA <= 3 ? 1 : 0;
-            const matchB = diffB <= 3 ? 1 : 0;
-            
-            if (matchA !== matchB) return matchB - matchA;
-
             if (a.isWord !== b.isWord) return a.isWord ? -1 : 1;
 
             const rankA = getProviderRank(a);
             const rankB = getProviderRank(b);
             if (rankA !== rankB) return rankA - rankB;
+
+            const durA = a.providedDuration || getLrcDuration(a.lyricsText);
+            const durB = b.providedDuration || getLrcDuration(b.lyricsText);
+            const diffA = localTrackDuration > 0 && durA > 0 ? Math.abs(durA - localTrackDuration) : 999;
+            const diffB = localTrackDuration > 0 && durB > 0 ? Math.abs(durB - localTrackDuration) : 999;
+
+            const matchA = diffA <= 3 ? 1 : 0;
+            const matchB = diffB <= 3 ? 1 : 0;
+
+            if (matchA !== matchB) return matchB - matchA;
 
             return diffA - diffB;
         });
@@ -2309,9 +2613,12 @@
                         <div style="font-weight: 600; font-size: 14px; color: var(--text-primary); text-align: left;">${resItem.artist} — ${resItem.title}</div>
                         ${resItem.album ? `<div style="font-size: 11px; color: var(--text-secondary); text-align: left; margin-top: 2px;">${resItem.album}</div>` : ''}
                         <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap;">
-                            <span style="font-size: 11px; color: var(--primary); font-weight: 600;">${resItem.source}</span>
+                            ${resItem.sourceUrl
+                                ? `<a class="source-link" href="${escapeHtml(resItem.sourceUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(resItem.source)}</a>`
+                                : `<span style="font-size: 11px; color: var(--primary); font-weight: 600;">${resItem.source}</span>`}
                             ${typeBadgeHtml}
                             ${durationBadgeHtml}
+                            ${resItem.creditHtml ? `<span class="lyrics-credit">${resItem.creditHtml}</span>` : ''}
                         </div>
                     </div>
                     ${resItem.isInstrumental 
@@ -2356,7 +2663,9 @@
         window.manualSearchCache[trackKey] = {
             results,
             html: resultsList.innerHTML,
-            tempResults: window.tempManualSearchResults
+            tempResults: window.tempManualSearchResults,
+            tempCredits: window.tempManualSearchCredits,
+            tempSources: window.tempManualSearchSources
         };
     };
 
@@ -2366,11 +2675,13 @@
         if (!item || !lrcContent) return;
 
         try {
-            await writeLrcFile(item.parentHandle, item.name, lrcContent);
-            
+            const credit = window.tempManualSearchCredits[sourceKey];
+            await writeLrcFile(item.parentHandle, item.name, appendLyricsCredit(lrcContent, credit));
+
+            const sourceLabel = window.tempManualSearchSources[sourceKey] || sourceKey;
             item.status = 'success';
-            item.metaSource = sourceKey;
-            item.message = `Manually selected lyrics from ${sourceKey}`;
+            item.metaSource = sourceLabel;
+            item.message = `Manually selected lyrics from ${sourceLabel}`;
             
             window.updateItemRow(window.activeManualSearchIndex);
             window.updateStats();

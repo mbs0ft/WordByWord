@@ -817,7 +817,7 @@ tbody tr:hover {
 
 .modal-card.about-active {
     width: 360px;
-    height: 400px;
+    height: 470px;
 }
 
 .modal-card.manual-search {
@@ -915,41 +915,6 @@ tbody tr:hover {
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
 
-.provider-priority-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    margin-top: 6px;
-}
-
-.provider-priority-item {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    background: var(--bg-card);
-    border: 1px solid var(--border-color);
-    padding: 8px 12px;
-    border-radius: 12px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--text-primary);
-    cursor: grab;
-    user-select: none;
-    transition: border-color 0.2s ease, transform 0.2s ease, box-shadow 0.2s ease;
-    position: relative;
-}
-
-.provider-priority-item.dragging {
-    opacity: 0.35;
-    background: var(--bg-hover);
-}
-
-.provider-priority-item.drag-over {
-    border-top: 2px solid var(--primary) !important;
-    box-shadow: 0 -2px 0 0 var(--primary);
-}
-
-/* Live Karaoke Player Preview */
 .karaoke-preview-container {
     display: flex;
     flex-direction: column;
@@ -988,32 +953,38 @@ tbody tr:hover {
 
 .karaoke-word {
     display: inline-block;
+    position: relative;
     color: var(--text-secondary);
     opacity: 0.6;
-    transition: color 0.15s ease, opacity 0.15s ease;
+    transition: color 0.35s ease, opacity 0.35s ease;
     margin-right: 0.25em;
 }
 
-.karaoke-line.active .karaoke-word.word-sung {
-    opacity: 1;
-    color: var(--text-primary);
-    font-weight: 600;
-}
-
-.karaoke-line.active .karaoke-word.active-word {
-    opacity: 1;
+.karaoke-word::before {
+    content: attr(data-text);
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: var(--word-progress, 0%);
+    overflow: hidden;
+    white-space: nowrap;
     color: var(--primary);
-    font-weight: 700;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.35s ease;
 }
 
-html[data-theme="light"] .karaoke-line.active .karaoke-word.word-sung {
-    color: #1C1B1F;
+.karaoke-line.active .karaoke-word {
+    color: var(--text-primary);
     opacity: 1;
 }
 
-html[data-theme="light"] .karaoke-line.active .karaoke-word.active-word {
-    color: #6750A4;
-    font-weight: 700;
+.karaoke-line.active .karaoke-word::before {
+    opacity: 1;
+}
+
+.karaoke-line.active .karaoke-word.active-word::before {
+    text-shadow: 0 0 10px var(--primary-glow);
 }
 
 .manual-search-results {
@@ -1075,6 +1046,16 @@ html[data-theme="light"] .karaoke-line.active .karaoke-word.active-word {
 .about-content img {
     transition: filter 0.3s ease;
     filter: brightness(0) invert(87%) sepia(21%) saturate(913%) hue-rotate(200deg) brightness(101%) contrast(102%);
+}
+
+.about-content .about-sources a {
+    color: var(--primary);
+    text-decoration: none;
+    transition: opacity 0.2s ease;
+}
+
+.about-content .about-sources a:hover {
+    opacity: 0.75;
 }
 
 html[data-theme="light"] .about-content img {
@@ -1233,4 +1214,33 @@ html[data-theme="light"] .btn-back:hover {
 
 .search-result-card:hover {
     background: var(--bg-card-hover);
+}
+
+.source-link {
+    font-size: 11px;
+    color: var(--primary);
+    font-weight: 600;
+    text-decoration: none;
+    transition: opacity 0.2s ease;
+}
+
+.source-link:hover {
+    opacity: 0.75;
+    text-decoration: underline;
+}
+
+.lyrics-credit {
+    font-size: 10px;
+    color: var(--text-secondary);
+}
+
+.lyrics-credit a {
+    color: var(--primary);
+    text-decoration: none;
+    transition: opacity 0.2s ease;
+}
+
+.lyrics-credit a:hover {
+    opacity: 0.75;
+    text-decoration: underline;
 }
