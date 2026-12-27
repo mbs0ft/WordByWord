@@ -61,5 +61,5 @@ WordByWord is only a client for third-party lyric databases. All lyrics belong t
 - [Musixmatch](https://www.musixmatch.com/)
 - [LRCLIB](https://lrclib.net/)
 - [lrcmux](https://lrcmux.dev/)
-- [Unison](https://unison.betterlyrics.org/) — lyrics from Unison are credited to the provider and to the community member who submitted them, both in the app and at the end of the saved `.lrc` file.
-- [lrc.red](https://lrc.red/) — lyrics from lrc.red are credited with a link back to the song page, both in the app and at the end of the saved `.lrc` file.
+- [Unison](https://unison.betterlyrics.org/) — lyrics from Unison are credited to the provider and to the community member who submitted them in the app.
+- [lrc.red](https://lrc.red/) — lyrics from lrc.red are credited with a link back to the song page in the app.

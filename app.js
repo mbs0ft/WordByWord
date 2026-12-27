@@ -8,7 +8,6 @@
     window.queue = queue;
     window.manualSearchCache = window.manualSearchCache || {};
     window.tempManualSearchResults = window.tempManualSearchResults || {};
-    window.tempManualSearchCredits = window.tempManualSearchCredits || {};
     window.tempManualSearchSources = window.tempManualSearchSources || {};
 
     window.currentLang = (function() {
@@ -814,13 +813,6 @@
         return result.trim();
     }
 
-    function appendLyricsCredit(lrcText, credit) {
-        if (!lrcText || !credit || !credit.text) return lrcText;
-        const lastTime = getLrcDuration(lrcText);
-        const creditTime = formatTimeLRC(lastTime > 0 ? lastTime + 2 : 0);
-        return `${lrcText.replace(/\s+$/, '')}\n[${creditTime}]${credit.text}\n`;
-    }
-
     function cleanArtistName(artist) {
         if (!artist) return "";
         return artist
@@ -936,12 +928,6 @@
         const submitterName = submitter.displayName ? String(submitter.displayName) : '';
         const submitterUrl = submitter.keyId ? `${UNISON_BASE}/curator/${encodeURIComponent(submitter.keyId)}` : '';
 
-        let text = `Lyrics from Unison — ${songUrl}`;
-        if (submitterName) {
-            text += ` · submitted by ${submitterName}`;
-            if (submitterUrl) text += ` — ${submitterUrl}`;
-        }
-
         const submittedLabel = (window.i18n[window.currentLang] || window.i18n.en).submittedBy || 'submitted by';
         const submitterHtml = submitterName
             ? `${escapeHtml(submittedLabel)} ${submitterUrl
@@ -950,7 +936,6 @@
             : '';
 
         return {
-            text,
             url: songUrl,
             html: submitterHtml
         };
@@ -1019,9 +1004,7 @@
         const isrc = meta.isrc || fallbackIsrc || '';
         const pageUrl = meta.page || (isrc ? `${LRCRED_BASE}/s/${encodeURIComponent(isrc)}` : LRCRED_BASE);
         return {
-            text: `Lyrics from lrc.red — ${pageUrl}`,
-            url: pageUrl,
-            html: `Lyrics from <a href="${escapeHtml(pageUrl)}" target="_blank" rel="noopener noreferrer">lrc.red</a>`
+            url: pageUrl
         };
     }
 
@@ -1781,10 +1764,8 @@
             
             let wordLrcStr = "";
             let wordSource = "";
-            let wordCredit = null;
             let lineLrcStr = "";
             let lineSource = "";
-            let lineCredit = null;
             let isInstrumental = false;
             let instrumentalSource = "";
 
@@ -1937,11 +1918,9 @@
                                 if (isWord) {
                                     wordLrcStr = res.lrcText;
                                     wordSource = res.source;
-                                    wordCredit = res.credit;
                                 } else if (!lineLrcStr) {
                                     lineLrcStr = res.lrcText;
                                     lineSource = res.source;
-                                    lineCredit = res.credit;
                                 }
                             } else {
                                 const diffStr = Math.round(lrcDur - durationSec) > 0 ? `+${Math.round(lrcDur - durationSec)}s` : `${Math.round(lrcDur - durationSec)}s`;
@@ -1964,7 +1943,7 @@
 
             if (wordLrcStr) {
                 writeLog(window.i18n[window.currentLang].logSyllablesFound.replace('{source}', wordSource), 'debug');
-                await writeLrcFile(item.parentHandle, item.name, appendLyricsCredit(wordLrcStr, wordCredit));
+                await writeLrcFile(item.parentHandle, item.name, wordLrcStr);
                 
                 item.status = 'success';
                 item.lyricsSource = wordSource;
@@ -1977,7 +1956,7 @@
                 item.message = window.i18n[window.currentLang].logTrackNoSyllablesKept.replace('{artist}', item.artist).replace('{title}', item.title);
                 writeLog(item.message, 'info');
             } else if (lineLrcStr) {
-                await writeLrcFile(item.parentHandle, item.name, appendLyricsCredit(lineLrcStr, lineCredit));
+                await writeLrcFile(item.parentHandle, item.name, lineLrcStr);
                 item.status = 'no_lyrics';
                 item.lyricsSource = lineSource;
                 item.message = `Saved line-synced lyrics from ${lineSource}`;
@@ -2064,7 +2043,6 @@
         if (window.manualSearchCache[trackKey]) {
             const cached = window.manualSearchCache[trackKey];
             window.tempManualSearchResults = cached.tempResults || {};
-            window.tempManualSearchCredits = cached.tempCredits || {};
             window.tempManualSearchSources = cached.tempSources || {};
             if (card) card.classList.add('expanded');
             if (listEl) {
@@ -2378,7 +2356,6 @@
         `;
         
         window.tempManualSearchResults = {};
-        window.tempManualSearchCredits = {};
         window.tempManualSearchSources = {};
         const results = [];
         const instrumentalSources = [];
@@ -2490,7 +2467,6 @@
                     if (providerRes && providerRes.lrcText) {
                         const sourceKey = `${providerId}_${providerRes.id || 'result'}`;
                         window.tempManualSearchResults[sourceKey] = providerRes.lrcText;
-                        window.tempManualSearchCredits[sourceKey] = providerRes.credit;
                         window.tempManualSearchSources[sourceKey] = providerRes.source;
                         results.push({
                             artist: providerRes.artist,
@@ -2664,7 +2640,6 @@
             results,
             html: resultsList.innerHTML,
             tempResults: window.tempManualSearchResults,
-            tempCredits: window.tempManualSearchCredits,
             tempSources: window.tempManualSearchSources
         };
     };
@@ -2675,8 +2650,7 @@
         if (!item || !lrcContent) return;
 
         try {
-            const credit = window.tempManualSearchCredits[sourceKey];
-            await writeLrcFile(item.parentHandle, item.name, appendLyricsCredit(lrcContent, credit));
+            await writeLrcFile(item.parentHandle, item.name, lrcContent);
 
             const sourceLabel = window.tempManualSearchSources[sourceKey] || sourceKey;
             item.status = 'success';
